@@ -1560,8 +1560,16 @@ class CalculatorEngineV4:
         self.vat_rate_check = False
 
         if self.pending_op is not None and not self.operand_entered:
-            self.pending_left = -self.pending_left
-            self.display_value = self.pending_left
+            if self.calc_mode == "K":
+                # App-verified: 7 + +/- displays -7, but the pending
+                # left operand stays 7, so 5 = gives 12.  Only the
+                # display register changes sign.
+                self.display_value = -self.display_value
+            else:
+                # HS-1210TS-verified: 5 + +/- displays -5 and the
+                # pending left operand itself becomes -5.
+                self.pending_left = -self.pending_left
+                self.display_value = self.pending_left
         elif self.is_entering_number and self.entry_started:
             if self.input_buffer.startswith("-"):
                 self.input_buffer = self.input_buffer[1:]

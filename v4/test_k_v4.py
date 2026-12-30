@@ -139,6 +139,13 @@ check(
     "AC MC .5 ▶ 5",
     [("0.", []), ("0.", []), ("0.5", []), ("0.", []), ("0.5", [])],
 )
+# App-verified: after an operator, +/- changes only the display.
+# The pending left operand remains 7, so the result is 12, not -2.
+check(
+    "AC MC 7 + +/- 5 =",
+    [("0.", []), ("0.", []), ("7.", []), ("7.", ["+"]),
+     ("-7.", ["+"]), ("5.", ["+"]), ("12.", ["GT"])],
+)
 check(
     "AC MC 5 - 5 = +/- +/- 5",
     [("0.", []), ("0.", []), ("5.", []), ("5.", ["-"]), ("5.", ["-"]),
