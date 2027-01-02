@@ -1,9 +1,9 @@
 """Rice Calculator engine v4.
 
 Non-K mode follows the verified Canon HS-1210TS behaviour recorded in
-HS1210TS_NonK_verified_notes.md.  K mode will be verified against the
-14-digit Casio JS-40B; for now it keeps the v3 Casio-style constant and
-percent formulas as a legacy path.
+HS1210TS-NonK-Verified-Notes.md.  K mode follows the JS-40B behaviour
+verified through the equivalent app and recorded in
+JS40B-K-App-Verified-Notes.md.
 """
 
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, getcontext
@@ -12,7 +12,6 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP, ROUND_
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 DISPLAY_DIGITS = 12  # default width; 14 is also selectable
-OVERFLOW_LIMIT = Decimal("1000000000000")  # 10^12, the 12-digit limit
 
 
 class CalculatorEngineV4:
@@ -26,29 +25,15 @@ class CalculatorEngineV4:
         self.decimal_selector = "F"       # '+', '4', '3', '2', '1', '0', 'F'
         self.rounding_selector = "5/4"    # 'UP', '5/4', 'DOWN'
 
-        # Compatibility names used by the v3 GUI/settings code.
-        self.rounding_mode = "F"
-        self.decimal_places = "F"
-
         self.memory_m = ZERO
         self.memory_gt = ZERO
         self.memory_overflow = False
         self.gt_overflow = False
         self.vat_rate = Decimal("20")
-        self.tax_rate = Decimal("10")  # K-mode legacy TAX rate
+        self.tax_rate = Decimal("10")  # K-mode TAX rate
 
         self.gt_updated = False
         self.m_updated = False
-
-        # Legacy exchange fields kept so old GUI code does not break.
-        self.exchange_rates = {
-            "C1": Decimal("1"),
-            "C2": Decimal("1350"),
-            "C3": Decimal("160"),
-            "C4": Decimal("0.95"),
-        }
-        self.currency_symbols = {"C1": "$", "C2": "₩", "C3": "¥", "C4": "€"}
-        self.mode = "M"
 
         self.reset_state()
         self.last_button = "AC"
@@ -61,7 +46,6 @@ class CalculatorEngineV4:
         self.input_buffer = "0"
         self.is_entering_number = True
         self.entry_started = False
-        self.entry_dot_only = False
         self.negative_zero_display = False
         self.memory_plain_zero_display = None
         self.memory_plain_display = None
@@ -78,9 +62,6 @@ class CalculatorEngineV4:
         self.new_input_since_constant = False
 
         self.is_k_active = False
-        self.percentage_base = None
-        self.last_percent_op = None
-        self.last_k_input = None
 
         self.error = False
         self.error_display_text = None
@@ -139,7 +120,6 @@ class CalculatorEngineV4:
 
     def set_decimal_selector(self, selector):
         self.decimal_selector = str(selector)
-        self.decimal_places = self.decimal_selector
 
     def set_rounding_selector(self, selector):
         self.rounding_selector = str(selector)
@@ -153,6 +133,18 @@ class CalculatorEngineV4:
         if self.rounding_selector == "DOWN":
             return ROUND_DOWN
         return ROUND_HALF_UP
+
+    def _quantize_selected(self, value):
+        """Quantize to the DECIMAL selector, leaving F values unchanged."""
+        try:
+            if self.decimal_selector in ("4", "3", "2", "1", "0"):
+                quantum = Decimal("1").scaleb(-int(self.decimal_selector))
+                return value.quantize(quantum, rounding=self._rounding())
+            if self.decimal_selector == "+":
+                return value.quantize(Decimal("0.01"), rounding=self._rounding())
+        except InvalidOperation:
+            pass
+        return value
 
     def _register_value(self, value, quantize=True):
         """Store a Non-K value the way the selected-width register holds it.
@@ -173,15 +165,8 @@ class CalculatorEngineV4:
             # App-verified: fixed decimal positions quantize the stored
             # result, not only its display.  Thus at decimal 2,
             # 1 / 3 = x 3 = gives 0.99, not 1.00.
-            try:
-                if quantize and self.decimal_selector in ("4", "3", "2", "1", "0"):
-                    places = int(self.decimal_selector)
-                    quantum = Decimal("1").scaleb(-places)
-                    value = value.quantize(quantum, rounding=self._rounding())
-                elif quantize and self.decimal_selector == "+":
-                    value = value.quantize(Decimal("0.01"), rounding=self._rounding())
-            except InvalidOperation:
-                pass
+            if quantize:
+                value = self._quantize_selected(value)
             # Presumed physical behaviour, held against the app: the
             # app shows exponent E-12/E-13 for tiny results, but a
             # desktop JS-40B is expected to underflow to 0 instead.
@@ -196,15 +181,8 @@ class CalculatorEngineV4:
             value = Decimal(str(value))
         if value.is_nan() or value.is_infinite():
             return value
-        try:
-            if quantize and self.decimal_selector in ("4", "3", "2", "1", "0"):
-                places = int(self.decimal_selector)
-                quantum = Decimal("1").scaleb(-places)
-                value = value.quantize(quantum, rounding=self._rounding())
-            elif quantize and self.decimal_selector == "+":
-                value = value.quantize(Decimal("0.01"), rounding=self._rounding())
-        except InvalidOperation:
-            pass
+        if quantize:
+            value = self._quantize_selected(value)
         integer_digits = 1 if abs(value) < 1 else value.adjusted() + 1
         allowed_fraction = max(0, self.precision_limit - integer_digits)
         quantum = Decimal("1").scaleb(-allowed_fraction)
@@ -251,11 +229,7 @@ class CalculatorEngineV4:
         # Fixed decimal-place positions use the rounding switch.
         if self.decimal_selector in ("4", "3", "2", "1", "0"):
             places = int(self.decimal_selector)
-            quantum = Decimal("1") if places == 0 else Decimal("1." + "0" * places)
-            try:
-                quantized = number.quantize(quantum, rounding=self._rounding())
-            except InvalidOperation:
-                quantized = number
+            quantized = self._quantize_selected(number)
             text = format(quantized, "f")
             if places == 0 and "." not in text:
                 text += "."
@@ -263,19 +237,14 @@ class CalculatorEngineV4:
 
         if self.decimal_selector == "+":
             # ADD mode results are shown to two decimal places.
-            try:
-                quantized = number.quantize(Decimal("1.00"), rounding=self._rounding())
-            except InvalidOperation:
-                quantized = number
+            quantized = self._quantize_selected(number)
             return self._truncate_to_display_digits(format(quantized, "f"))
 
         # F mode: trim trailing zeroes, but keep the decimal point.
         text = format(number, "f")
         if "." in text:
             text = text.rstrip("0")
-            if text.endswith("."):
-                pass
-            elif "." not in text:
+            if "." not in text:
                 text += "."
         else:
             text += "."
@@ -451,10 +420,39 @@ class CalculatorEngineV4:
         self.new_input_since_constant = False
         self.is_k_active = False
 
+    def _constant_result(self):
+        """Calculate display constant_op constant_val, with no state change."""
+        result = self._perform_op(
+            self.display_value, self.constant_op, self.constant_val
+        )
+        if self.constant_op == "×":
+            result = self.constant_val * self.display_value
+        return result
+
+    def _start_pending(self, op):
+        self.pending_left = self.display_value
+        self.pending_op = op
+        self.operand_entered = False
+        self.is_entering_number = False
+        self.entry_started = False
+        self.equals_indicator = False
+        self.gt_stage = 0
+        self.c_entry_like = False
+        self._clear_vat_cycle()
+        self._touch(op)
+
+    def _normalize_k_signed_zero(self, result):
+        if (
+            self.calc_mode == "K"
+            and self.decimal_selector != "F"
+            and result == 0
+            and result.is_signed()
+        ):
+            return abs(result)
+        return result
+
     def _touch(self, button):
         self.last_button = button
-        if button != ".":
-            self.entry_dot_only = False
         if button not in ("+/-", "+", "-", "×", "÷", "M+", "M-"):
             # App-verified: result -0. keeps its sign through an
             # operator press, e.g. -0. + displays -0. with [+].
@@ -515,15 +513,9 @@ class CalculatorEngineV4:
                 self.gt_indicator = True
             return False
         result = self._register_value(result, quantize=quantize_result)
-        if (
-            self.calc_mode == "K"
-            and self.decimal_selector != "F"
-            and result == 0
-            and result.is_signed()
-        ):
-            # App-verified at decimal 2: -0.00 x 5 = gives 0.00,
-            # unlike F where -0. x 5 = gives -0.
-            result = abs(result)
+        # App-verified at decimal 2: -0.00 x 5 = gives 0.00,
+        # unlike F where -0. x 5 = gives -0.
+        result = self._normalize_k_signed_zero(result)
         self.display_value = result
         self.negative_zero_display = bool(
             self.calc_mode == "K" and result == 0 and result.is_signed()
@@ -580,14 +572,8 @@ class CalculatorEngineV4:
                 self.gt_indicator = True
             return False
         result = self._register_value(result)
-        if (
-            normalize_signed_zero
-            and self.calc_mode == "K"
-            and self.decimal_selector != "F"
-            and result == 0
-            and result.is_signed()
-        ):
-            result = abs(result)
+        if normalize_signed_zero:
+            result = self._normalize_k_signed_zero(result)
         self.display_value = result
         self.negative_zero_display = bool(
             self.calc_mode == "K" and result == 0 and result.is_signed()
@@ -616,9 +602,7 @@ class CalculatorEngineV4:
             self.is_entering_number = False
             self.entry_started = False
 
-        starting_new_entry = False
         if not self.is_entering_number:
-            starting_new_entry = True
             self.is_entering_number = True
             self.entry_started = False
             self.input_buffer = "0"
@@ -630,7 +614,6 @@ class CalculatorEngineV4:
             elif self.constant_op is not None:
                 self.new_input_since_constant = True
         elif not self.entry_started:
-            starting_new_entry = True
             if self.pending_op is not None:
                 self.operand_entered = True
             elif self.constant_op is not None and self.last_button in ("=", "%", "M+", "M-", "MR", "GT", "C"):
@@ -642,7 +625,6 @@ class CalculatorEngineV4:
             if not self.entry_started:
                 self.input_buffer = "0."
                 self.entry_started = True
-                self.entry_dot_only = self.calc_mode == "K"
             elif "." not in self.input_buffer:
                 self.input_buffer += "."
             self.display_value = Decimal(self.input_buffer)
@@ -698,26 +680,13 @@ class CalculatorEngineV4:
             # App-verified: a third identical operator cancels K and
             # returns to an ordinary pending operation (5 + + +).
             self._clear_constant()
-            self.pending_left = self.display_value
-            self.pending_op = op
-            self.operand_entered = False
-            self.is_entering_number = False
-            self.entry_started = False
-            self.equals_indicator = False
-            self.gt_stage = 0
-            self.c_entry_like = False
-            self._clear_vat_cycle()
-            self._touch(op)
+            self._start_pending(op)
             return
 
         if self.calc_mode == "K" and self.is_k_active and self.is_entering_number:
             # App-verified: 5 + + 3 + first applies K (3 + 5 = 8),
             # without GT accumulation, then starts an ordinary 8 + chain.
-            result = self._perform_op(
-                self.display_value, self.constant_op, self.constant_val
-            )
-            if self.constant_op == "×":
-                result = self.constant_val * self.display_value
+            result = self._constant_result()
             if result is None:
                 self._set_error(ZERO)
                 return
@@ -729,31 +698,13 @@ class CalculatorEngineV4:
             # displays 2.48 / 1.5376, so this intermediate is plain.
             self.memory_plain_display = "dot"
             self._clear_constant()
-            self.pending_left = result
-            self.pending_op = op
-            self.operand_entered = False
-            self.is_entering_number = False
-            self.entry_started = False
-            self.equals_indicator = False
-            self.gt_stage = 0
-            self.c_entry_like = False
-            self._clear_vat_cycle()
-            self._touch(op)
+            self._start_pending(op)
             return
 
         if self.calc_mode == "K" and self.is_k_active and op != self.constant_op:
             # App-verified: 5 + + - cancels K and starts 5 - instead.
             self._clear_constant()
-            self.pending_left = self.display_value
-            self.pending_op = op
-            self.operand_entered = False
-            self.is_entering_number = False
-            self.entry_started = False
-            self.equals_indicator = False
-            self.gt_stage = 0
-            self.c_entry_like = False
-            self._clear_vat_cycle()
-            self._touch(op)
+            self._start_pending(op)
             return
 
         if self.pending_op is not None and self.operand_entered:
@@ -783,16 +734,7 @@ class CalculatorEngineV4:
             )
             self.display_value = self._add_mode_value(self.display_value, op)
 
-        self.c_entry_like = False
-        self.pending_left = self.display_value
-        self.pending_op = op
-        self.operand_entered = False
-        self.is_entering_number = False
-        self.entry_started = False
-        self.equals_indicator = False
-        self.gt_stage = 0
-        self._clear_vat_cycle()
-        self._touch(op)
+        self._start_pending(op)
 
     def equals(self):
         if self.error or self.vat_setting:
@@ -801,9 +743,7 @@ class CalculatorEngineV4:
         self._clear_vat_cycle()
 
         if self.calc_mode == "K" and self.is_k_active:
-            result = self._perform_op(self.display_value, self.constant_op, self.constant_val)
-            if self.constant_op == "×":
-                result = self.constant_val * self.display_value
+            result = self._constant_result()
             self._finish_equals(result, normalize_signed_zero=True)
             return
 
@@ -1009,19 +949,16 @@ class CalculatorEngineV4:
 
         if op == "×":
             result = a * b / HUNDRED
-            self.percentage_base = a
         elif op == "÷":
             result = None if b == 0 else (a / b) * HUNDRED
         elif op == "+":
             result = None if b == 100 else a / (1 - b / HUNDRED)
-            self.percentage_base = None if result is None else result - a
             if not self.is_k_active:
                 self.constant_val = a
         elif op == "-":
             result = None if b == 0 else (a - b) / b * HUNDRED
         else:
             result = b
-        self.last_percent_op = op
         if result is None:
             self._set_error(ZERO)
             self.gt_indicator = True
@@ -1151,7 +1088,6 @@ class CalculatorEngineV4:
         self.reset_state()
         self.calc_mode = mode
         self.decimal_selector = decimal_selector
-        self.decimal_places = decimal_selector
         self.rounding_selector = rounding_selector
         self.vat_rate = vat_rate
         self.tax_rate = tax_rate
@@ -1176,11 +1112,7 @@ class CalculatorEngineV4:
         self.vat_rate_check = False
         had_pending = self.pending_op is not None
         if self.calc_mode == "K" and self.is_k_active:
-            result = self._perform_op(
-                self.display_value, self.constant_op, self.constant_val
-            )
-            if self.constant_op == "×":
-                result = self.constant_val * self.display_value
+            result = self._constant_result()
             if result is None:
                 self._set_error(ZERO)
                 return
