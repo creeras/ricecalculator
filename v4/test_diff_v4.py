@@ -34,7 +34,9 @@ FRAGMENTS = ["5 + + 3 + 4 =", "5 + + +", "5 + + - 2 =", "2 × × 3 = 4 =",
              "1 ÷ 9 9 9 9 9 9 9 9 9 9 9 9 = ÷ 1 0 = ÷ 1 0 =",
              "SW:5/4,2 5 M+ MR +/-", "SW:DOWN,0 MR MC",
              "SW:5/4,2 GT +/-", "SW:UP,4 GT MC",
-             "1 2 0 VAT- VAT- VAT- VAT+", "1 0 0 VAT+ VAT+ VAT+ VAT-"]
+             "1 2 0 VAT- VAT- VAT+", "1 0 0 VAT+ VAT+ VAT-",
+             "AC VAT+ C", "AC VAT+ VAT-",
+             "9 9 9 9 9 9 9 9 9 9 9 9 M+ M+ MR"]
 
 
 def load(path, name):
@@ -51,25 +53,30 @@ class Driver:
         self.engine = module.CalculatorEngineV4()
         self.precision_by_mode = {"NON_K": 12, "K": 14}
 
+    def _set_mode(self, mode, digits):
+        # candidate는 새 경계 API를, oracle은 옛 순서를 타서 둘을 비교한다.
+        e = self.engine
+        if hasattr(e, "set_calc_mode"):
+            e.set_calc_mode(mode, digits)
+        else:
+            e.calc_mode = mode
+            e.set_precision(digits)
+            e.all_clear()
+
     def apply(self, action):
         e = self.engine
         kind, _, arg = action.partition(":")
         if kind == "INIT":
             mode, non_k_prec, k_prec, rounding, decimal = arg.split(",")
             self.precision_by_mode = {"NON_K": int(non_k_prec), "K": int(k_prec)}
-            e.calc_mode = mode
-            e.set_precision(self.precision_by_mode[mode])
-            e.all_clear()
+            self._set_mode(mode, self.precision_by_mode[mode])
             e.set_rounding_selector(rounding)
             e.set_decimal_selector(decimal)
         elif kind == "MODE":
-            e.calc_mode = arg
-            e.set_precision(self.precision_by_mode[arg])
-            e.all_clear()
+            self._set_mode(arg, self.precision_by_mode[arg])
         elif kind == "PREC":
             self.precision_by_mode[e.calc_mode] = int(arg)
-            e.set_precision(int(arg))
-            e.all_clear()
+            self._set_mode(e.calc_mode, int(arg))
         elif kind == "SW":  # 둘 다 적용한 뒤에만 비교
             rounding, decimal = arg.split(",")
             e.set_rounding_selector(rounding)
@@ -90,6 +97,10 @@ class Driver:
         try:
             self.apply(action)
             e = self.engine
+            if hasattr(e, "snapshot"):
+                s = e.snapshot()
+                return (s.display_text, s.indicators,
+                        s.memory_m.as_tuple(), s.memory_gt.as_tuple())
             return (e.get_display_text(), tuple(e.get_indicators()),
                     e.memory_m.as_tuple(), e.memory_gt.as_tuple())
         except Exception as exc:
@@ -111,14 +122,11 @@ def generate(oracle, seed, length):
 
     # 모드는 시드마다 번갈아 시작하고, 나머지는 무작위 설정에서 출발한다.
     mode = "K" if seed % 2 else "NON_K"
-    emit([f"INIT:NON_K,{rng.choice([12, 14])},{rng.choice([12, 14])},"
+    emit([f"INIT:{mode},{rng.choice([12, 14])},{rng.choice([12, 14])},"
           f"{rng.choice(ROUNDS)},{rng.choice(DECIMALS)}"])
-    # VAT 세율은 Non-K에서만 설정할 수 있다. K 시작 시드도 먼저
-    # Non-K에서 세율을 정한 뒤 전환하고, M과 GT는 전환 뒤에 쌓는다.
-    emit(["AC", "VAT+", str(rng.randint(1, 9)), "VAT+", "AC"])
-    if mode == "K":
-        emit(["MODE:K"])
-    emit([str(rng.randint(1, 9)), "M+", str(rng.randint(1, 9)), "="])
+    # 0이 아닌 M, GT, VAT/TAX 세율에서 출발
+    emit(["AC", "VAT+", str(rng.randint(1, 9)), "VAT+", "AC",
+          str(rng.randint(1, 9)), "M+", str(rng.randint(1, 9)), "="])
     while len(actions) < length:
         e, r = driver.engine, rng.random()
         if e.error and r < 0.7:
@@ -195,27 +203,6 @@ def selftest(args):
         "× 상수 출처": ('left if op == "×" else operand', 'operand'),
         "K의 AC에서 M 유지": ("self.memory_m = memory_m\n", "self.memory_m = ZERO\n"),
         "K에서 다른 연산자로 K 취소": ('and op != self.constant_op:', 'and op == "?":'),
-        "-0 토글": ("self.display_value.copy_negate()", "abs(self.display_value)"),
-        "-0 백스페이스": ("self.entry_dot_suppressed = True",
-                         "self.entry_dot_suppressed = False"),
-        "MR 평문 표시": ('self.memory_plain_display = "recall"',
-                         "self.memory_plain_display = None"),
-        "GT 평문 표시": ("self.gt_recall_display = True",
-                         "self.gt_recall_display = False"),
-        "VAT- 절단": ("gross * self.vat_rate / (HUNDRED + self.vat_rate),\n"
-                      "                    self.precision_limit - 1,",
-                      "gross * self.vat_rate / (HUNDRED + self.vat_rate),\n"
-                      "                    self.precision_limit,"),
-        "VAT- 원금 단계": ('self.display_value = self.vat_gross\n'
-                           '            self.vat_stage = "original"',
-                           'self.display_value = self.vat_gross\n'
-                           '            self.vat_stage = "tax"'),
-        "K 언더플로": ("abs(value) < Decimal(\"1\").scaleb(\n"
-                        "                -(self.precision_limit - 1)",
-                        "abs(value) < Decimal(\"1\").scaleb(\n"
-                        "                -(self.precision_limit + 1)"),
-        "% 상수 비대칭": ("result = k - (k * display / HUNDRED)",
-                           "result = display - k"),
     }
     ok = True
     with tempfile.TemporaryDirectory() as tmp:

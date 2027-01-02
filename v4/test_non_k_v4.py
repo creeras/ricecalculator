@@ -343,4 +343,22 @@ for _token in "99999999999999 + 1 =".split():
 assert _engine.get_display_text() == "1.0000000000000", _engine.get_display_text()
 assert "E" in _engine.get_indicators(), _engine.get_indicators()
 
+# Invalid set_calc_mode arguments leave the current state untouched.
+_engine = CalculatorEngineV4()
+_engine.set_decimal_selector("2")
+_engine.all_clear()
+press(_engine, "5")
+press(_engine, "M+")
+_state = (_engine.calc_mode, _engine.precision_limit,
+          _engine.get_display_text(), _engine.memory_m)
+for _args in (("X", 14), ("K", 13)):
+    try:
+        _engine.set_calc_mode(*_args)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"set_calc_mode{_args} did not raise")
+    assert (_engine.calc_mode, _engine.precision_limit,
+            _engine.get_display_text(), _engine.memory_m) == _state
+
 print("All HS-1210TS Non-K regression tests passed.")

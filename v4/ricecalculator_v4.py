@@ -256,12 +256,12 @@ class RiceCalculatorV4:
                 self.btn_objs[text] = btn
 
     def update_engine_mode(self):
-        self.engine.calc_mode = self.calc_type_var.get()
-        self.precision_var.set(self.precision_by_mode[self.engine.calc_mode])
-        self.engine.set_precision(self.precision_var.get())
-        self.engine.all_clear()
+        mode = self.calc_type_var.get()
+        digits = self.precision_by_mode[mode]
+        self.precision_var.set(digits)
+        self.engine.set_calc_mode(mode, digits)
         # The same physical keys are VAT on the Canon and TAX in K mode.
-        if self.engine.calc_mode == "K":
+        if mode == "K":
             self.btn_objs["VAT-"].config(text="TAX-")
             self.btn_objs["VAT+"].config(text="TAX+")
         else:
@@ -271,9 +271,10 @@ class RiceCalculatorV4:
         self.update_display()
 
     def update_precision(self):
-        self.precision_by_mode[self.calc_type_var.get()] = self.precision_var.get()
-        self.engine.set_precision(self.precision_var.get())
-        self.engine.all_clear()
+        mode = self.calc_type_var.get()
+        digits = self.precision_var.get()
+        self.precision_by_mode[mode] = digits
+        self.engine.set_calc_mode(mode, digits)
         self._append_log_context_if_needed()
         self.update_display()
 
@@ -287,7 +288,7 @@ class RiceCalculatorV4:
         self.update_display()
 
     def on_click(self, key):
-        before = self._log_snapshot()
+        before = self.engine.snapshot()
         if key.isdigit() or key in (".", "00"):
             if key == "00":
                 self.engine.input_digit("0")
@@ -325,7 +326,7 @@ class RiceCalculatorV4:
         elif key == "%":
             self.engine.percent()
 
-        self._record_history_key(key, before, self._log_snapshot())
+        self._record_history_key(key, before, self.engine.snapshot())
         self.update_display()
 
     # ------------------------------------------------------------------
@@ -343,17 +344,19 @@ class RiceCalculatorV4:
     def _log_has_content(self):
         return bool(self._log_lines or self._log_tokens)
 
-    def _log_context_text(self):
-        if self.engine.calc_mode == "K":
+    def _log_context_text(self, snapshot=None):
+        if snapshot is None:
+            snapshot = self.engine.snapshot()
+        if snapshot.calc_mode == "K":
             mode = "K-Type (JS-40B)"
         else:
             mode = "Non-K (HS-1210TS)"
-        decimal = self.engine.decimal_selector
+        decimal = snapshot.decimal_selector
         if decimal == "+":
             decimal = "ADD"
         return (
-            f"{mode} · {self.engine.precision_limit}자리 · "
-            f"DECIMAL {decimal} · ROUND {self.engine.rounding_selector}"
+            f"{mode} · {snapshot.precision_limit}자리 · "
+            f"DECIMAL {decimal} · ROUND {snapshot.rounding_selector}"
         )
 
     def _append_log_context_if_needed(self):
@@ -387,23 +390,6 @@ class RiceCalculatorV4:
             self._setting_log_after_id = None
         self._append_log_context_if_needed()
 
-    def _log_snapshot(self):
-        engine = self.engine
-        return {
-            "display": engine.get_display_text(),
-            "value": engine.display_value,
-            "pending_left": engine.pending_left,
-            "pending_op": engine.pending_op,
-            "operand_entered": engine.operand_entered,
-            "entry_started": engine.entry_started,
-            "constant_op": engine.constant_op,
-            "constant_val": engine.constant_val,
-            "constant_source": engine.constant_source,
-            "memory": engine.memory_m,
-            "error": engine.error,
-            "is_k_active": engine.is_k_active,
-        }
-
     @staticmethod
     def _log_trim_dot(text):
         return text[:-1] if text.endswith(".") else text
@@ -412,50 +398,50 @@ class RiceCalculatorV4:
         return self._log_trim_dot(self.engine.format_number(value))
 
     def _log_display(self, snapshot):
-        return self._log_trim_dot(snapshot["display"])
+        return self._log_trim_dot(snapshot.display_text)
 
     def _log_note_for_key(self, key, label, before, after):
         after_display = self._log_display(after)
 
         if key in ("+", "-", "×", "÷"):
-            if before["is_k_active"] and before["entry_started"]:
+            if before.is_k_active and before.entry_started:
                 return (
-                    f"K: {self._log_display(before)} {before['constant_op']} "
-                    f"{self._log_value(before['constant_val'])} → {after_display}"
+                    f"K: {self._log_display(before)} {before.constant_op} "
+                    f"{self._log_value(before.constant_val)} → {after_display}"
                 )
-            if before["pending_op"] is not None and before["operand_entered"]:
-                prefix = "K: " if before["is_k_active"] else ""
+            if before.pending_op is not None and before.operand_entered:
+                prefix = "K: " if before.is_k_active else ""
                 return (
-                    f"{prefix}{self._log_value(before['pending_left'])} "
-                    f"{before['pending_op']} {self._log_display(before)} "
+                    f"{prefix}{self._log_value(before.pending_left)} "
+                    f"{before.pending_op} {self._log_display(before)} "
                     f"→ {after_display}"
                 )
             return None
 
         if key == "=":
-            if before["pending_op"] is not None:
-                prefix = "K: " if before["is_k_active"] else ""
-                left = self._log_value(before["pending_left"])
-                if before["operand_entered"]:
+            if before.pending_op is not None:
+                prefix = "K: " if before.is_k_active else ""
+                left = self._log_value(before.pending_left)
+                if before.operand_entered:
                     return (
-                        f"{prefix}{left} {before['pending_op']} "
+                        f"{prefix}{left} {before.pending_op} "
                         f"{self._log_display(before)} = {after_display}"
                     )
                 return (
-                    f"{prefix}{left} {before['pending_op']} (같은 값) "
+                    f"{prefix}{left} {before.pending_op} (같은 값) "
                     f"= {after_display}"
                 )
-            if before["constant_op"] is not None:
-                if before["constant_source"] == "percent":
+            if before.constant_op is not None:
+                if before.constant_source == "percent":
                     return (
                         f"K: {self._log_display(before)} → {after_display} "
-                        f"(%{before['constant_op']} "
-                        f"{self._log_value(before['constant_val'])})"
+                        f"(%{before.constant_op} "
+                        f"{self._log_value(before.constant_val)})"
                     )
-                prefix = "K: " if before["is_k_active"] else ""
+                prefix = "K: " if before.is_k_active else ""
                 return (
-                    f"{prefix}{self._log_display(before)} {before['constant_op']} "
-                    f"{self._log_value(before['constant_val'])} = {after_display}"
+                    f"{prefix}{self._log_display(before)} {before.constant_op} "
+                    f"{self._log_value(before.constant_val)} = {after_display}"
                 )
             return None
 
@@ -463,10 +449,10 @@ class RiceCalculatorV4:
             return f"√{self._log_display(before)} = {after_display}"
 
         if key == "%":
-            if before["pending_op"] is not None:
+            if before.pending_op is not None:
                 return (
-                    f"{self._log_value(before['pending_left'])} "
-                    f"{before['pending_op']} {self._log_display(before)}% "
+                    f"{self._log_value(before.pending_left)} "
+                    f"{before.pending_op} {self._log_display(before)}% "
                     f"= {after_display}"
                 )
             return f"{self._log_display(before)}% = {after_display}"
@@ -476,23 +462,23 @@ class RiceCalculatorV4:
         if key in ("MR", "GT"):
             return f"{label} → {after_display}"
         if key in ("M+", "M-"):
-            return f"M → {self._log_value(after['memory'])}"
+            return f"M → {self._log_value(after.memory_m)}"
         if key == "MC":
             return "M → 0"
-        if key == "+/-" and before["display"] != after["display"]:
+        if key == "+/-" and before.display_text != after.display_text:
             return f"{self._log_display(before)} → {after_display}"
         return None
 
     def _record_history_key(self, key, before, after):
         self._flush_setting_log()
         if self._log_initial_context is None:
-            self._log_initial_context = self._log_context_text()
+            self._log_initial_context = self._log_context_text(after)
             self._log_last_context = self._log_initial_context
 
         self._log_button_count += 1
 
         label = key
-        if self.engine.calc_mode == "K" and key in ("VAT+", "VAT-"):
+        if after.calc_mode == "K" and key in ("VAT+", "VAT-"):
             label = key.replace("VAT", "TAX")
 
         if key.isdigit() or key in (".", "00"):
@@ -509,7 +495,7 @@ class RiceCalculatorV4:
         note = self._log_note_for_key(key, label, before, after)
         if note:
             self._log_notes.append(note)
-        if after["error"] and key not in ("AC", "C"):
+        if after.error and key not in ("AC", "C"):
             if self._log_notes:
                 self._log_notes[-1] += " [E]"
             else:
@@ -522,12 +508,12 @@ class RiceCalculatorV4:
     def _should_finalize_log_line(key, after):
         if key in ("=", "AC"):
             return True
-        if after["error"]:
+        if after.error:
             return True
         if key in ("√", "%", "+/-", "VAT+", "VAT-", "MR", "GT", "M+", "M-", "MC", "C"):
             # Inside a pending expression these are part of the same
             # button sequence; otherwise they complete one step.
-            return after["pending_op"] is None
+            return after.pending_op is None
         return False
 
     @staticmethod
@@ -783,41 +769,41 @@ class RiceCalculatorV4:
         """Format a stored register the same way as the main display."""
         return self._comma_format(self.engine.format_number(value))
 
-    def _build_history_text(self):
+    def _build_history_text(self, snapshot):
         segments = []
 
-        if self.engine.pending_op is not None:
+        if snapshot.pending_op is not None:
             pending = (
-                f"{self._history_number(self.engine.pending_left)} "
-                f"{self.engine.pending_op}"
+                f"{self._history_number(snapshot.pending_left)} "
+                f"{snapshot.pending_op}"
             )
-            if self.engine.operand_entered:
-                if self.engine.is_entering_number and self.engine.entry_started:
-                    operand = self._comma_format(self.engine.get_display_text())
+            if snapshot.operand_entered:
+                if snapshot.is_entering_number and snapshot.entry_started:
+                    operand = self._comma_format(snapshot.display_text)
                 else:
-                    operand = self._history_number(self.engine.display_value)
+                    operand = self._history_number(snapshot.display_value)
                 pending += f" {operand}"
             segments.append(pending)
 
-        if self.engine.constant_op is not None:
+        if snapshot.constant_op is not None:
             # Do not expose the engine's internal 'normal'/'percent'
             # source names.  A percent constant is shown compactly as,
             # for example, K %- 200.
-            operator = self.engine.constant_op
-            if self.engine.constant_source == "percent":
+            operator = snapshot.constant_op
+            if snapshot.constant_source == "percent":
                 operator = f"%{operator}"
             segments.append(
-                f"K {operator} {self._history_number(self.engine.constant_val)}"
+                f"K {operator} {self._history_number(snapshot.constant_val)}"
             )
 
-        if self.engine.memory_m != 0 or self.engine.memory_overflow:
-            segments.append(f"M {self._history_number(self.engine.memory_m)}")
+        if snapshot.memory_m != 0 or snapshot.memory_overflow:
+            segments.append(f"M {self._history_number(snapshot.memory_m)}")
         if (
-            self.engine.memory_gt != 0
-            or self.engine.gt_indicator
-            or self.engine.gt_overflow
+            snapshot.memory_gt != 0
+            or snapshot.gt_indicator
+            or snapshot.gt_overflow
         ):
-            segments.append(f"GT {self._history_number(self.engine.memory_gt)}")
+            segments.append(f"GT {self._history_number(snapshot.memory_gt)}")
 
         return "  \u2502  ".join(segments)
 
@@ -875,11 +861,13 @@ class RiceCalculatorV4:
             self._fitting_history = False
 
     def update_display(self):
-        indicators = self.engine.get_indicators()
-        self.indicator_label.config(text="  ".join(f"[{item}]" for item in indicators))
+        snapshot = self.engine.snapshot()
+        self.indicator_label.config(
+            text="  ".join(f"[{item}]" for item in snapshot.indicators)
+        )
 
-        raw_text = self.engine.get_display_text()
-        if self.engine.is_entering_number:
+        raw_text = snapshot.display_text
+        if snapshot.is_entering_number:
             display_str = raw_text
         else:
             display_str = self._comma_format(raw_text)
@@ -887,23 +875,22 @@ class RiceCalculatorV4:
         self.display.delete("1.0", tk.END)
         self.display.insert("1.0", display_str, "right")
 
-        self._history_text = self._build_history_text()
+        self._history_text = self._build_history_text(snapshot)
         self._fit_history_text()
         log_state = tk.NORMAL if self._log_has_content() else tk.DISABLED
         self.copy_log_button.config(state=log_state)
         self.clear_log_button.config(state=log_state)
 
-        if self.engine.gt_updated:
-            self.engine.gt_updated = False
+        m_updated, gt_updated = self.engine.consume_update_flags()
+        if gt_updated:
             self.flash_button("GT", "#ffffff")
-        if self.engine.m_updated:
-            self.engine.m_updated = False
+        if m_updated:
             self.flash_button("MR", "#ffffff")
 
         if "MR" not in self.active_flashes:
-            self.btn_objs["MR"].config(bg="#c8ffc8" if self.engine.memory_m != 0 else "#f0f0f0")
+            self.btn_objs["MR"].config(bg="#c8ffc8" if snapshot.memory_m != 0 else "#f0f0f0")
         if "GT" not in self.active_flashes:
-            self.btn_objs["GT"].config(bg="#c8c8ff" if self.engine.memory_gt != 0 else "#f0f0f0")
+            self.btn_objs["GT"].config(bg="#c8c8ff" if snapshot.memory_gt != 0 else "#f0f0f0")
 
 
 def main():

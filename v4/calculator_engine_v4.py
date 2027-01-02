@@ -6,12 +6,40 @@ verified through the equivalent app and recorded in
 JS40B-K-App-Verified-Notes.md.
 """
 
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, getcontext
+from typing import Optional, Tuple
 
 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 DISPLAY_DIGITS = 12  # default width; 14 is also selectable
+
+
+@dataclass(frozen=True)
+class EngineSnapshot:
+    calc_mode: str
+    precision_limit: int
+    decimal_selector: str
+    rounding_selector: str
+    display_text: str
+    display_value: Decimal
+    indicators: Tuple[str, ...]
+    is_entering_number: bool
+    entry_started: bool
+    pending_left: Optional[Decimal]
+    pending_op: Optional[str]
+    operand_entered: bool
+    constant_op: Optional[str]
+    constant_val: Optional[Decimal]
+    constant_source: Optional[str]
+    is_k_active: bool
+    memory_m: Decimal
+    memory_gt: Decimal
+    memory_overflow: bool
+    gt_overflow: bool
+    gt_indicator: bool
+    error: bool
 
 
 class CalculatorEngineV4:
@@ -86,22 +114,6 @@ class CalculatorEngineV4:
         self.last_button = None
 
     @property
-    def stack(self):
-        """Compatibility view for the old GUI status line."""
-        if self.pending_op is None:
-            return []
-        return [(self.pending_left, self.pending_op)]
-
-    @stack.setter
-    def stack(self, value):
-        if value:
-            self.pending_left, self.pending_op = value[-1]
-        else:
-            self.pending_left = None
-            self.pending_op = None
-            self.operand_entered = False
-
-    @property
     def display_digits(self):
         return self.precision_limit
 
@@ -118,11 +130,50 @@ class CalculatorEngineV4:
             raise ValueError("digits must be 12 or 14")
         self.precision_limit = digits
 
+    def set_calc_mode(self, mode, digits):
+        if mode not in ("NON_K", "K"):
+            raise ValueError(f"unknown mode: {mode}")
+        self.set_precision(digits)
+        self.calc_mode = mode
+        self.all_clear()
+
     def set_decimal_selector(self, selector):
         self.decimal_selector = str(selector)
 
     def set_rounding_selector(self, selector):
         self.rounding_selector = str(selector)
+
+    def snapshot(self):
+        return EngineSnapshot(
+            calc_mode=self.calc_mode,
+            precision_limit=self.precision_limit,
+            decimal_selector=self.decimal_selector,
+            rounding_selector=self.rounding_selector,
+            display_text=self.get_display_text(),
+            display_value=self.display_value,
+            indicators=tuple(self.get_indicators()),
+            is_entering_number=self.is_entering_number,
+            entry_started=self.entry_started,
+            pending_left=self.pending_left,
+            pending_op=self.pending_op,
+            operand_entered=self.operand_entered,
+            constant_op=self.constant_op,
+            constant_val=self.constant_val,
+            constant_source=self.constant_source,
+            is_k_active=self.is_k_active,
+            memory_m=self.memory_m,
+            memory_gt=self.memory_gt,
+            memory_overflow=self.memory_overflow,
+            gt_overflow=self.gt_overflow,
+            gt_indicator=self.gt_indicator,
+            error=self.error,
+        )
+
+    def consume_update_flags(self):
+        flags = (self.m_updated, self.gt_updated)
+        self.m_updated = False
+        self.gt_updated = False
+        return flags
 
     # ------------------------------------------------------------------
     # Formatting
@@ -422,12 +473,9 @@ class CalculatorEngineV4:
 
     def _constant_result(self):
         """Calculate display constant_op constant_val, with no state change."""
-        result = self._perform_op(
+        return self._perform_op(
             self.display_value, self.constant_op, self.constant_val
         )
-        if self.constant_op == "×":
-            result = self.constant_val * self.display_value
-        return result
 
     def _start_pending(self, op):
         self.pending_left = self.display_value
@@ -1269,13 +1317,6 @@ class CalculatorEngineV4:
             self.new_input_since_constant = True
         self._touch("GT")
 
-    def gt_clear(self):
-        self.memory_gt = ZERO
-        self.gt_overflow = False
-        self.gt_indicator = False
-        self.gt_stage = 0
-        self._touch("GTC")
-
     # ------------------------------------------------------------------
     # VAT / TAX
     # ------------------------------------------------------------------
@@ -1284,12 +1325,6 @@ class CalculatorEngineV4:
 
     def set_vat_rate(self, rate):
         self.vat_rate = Decimal(str(rate))
-
-    def tax_plus(self):
-        self.vat_plus()
-
-    def tax_minus(self):
-        self.vat_minus()
 
     def vat_plus(self):
         if self.error:
